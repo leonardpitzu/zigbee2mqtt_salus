@@ -138,11 +138,17 @@ test("status records: hold type and preset; off keeps no preset; built-in fields
     }
 });
 
-test("herdsman cannot parse the thermostat's 0x33 echo, so it arrives raw on the Salus cluster", async () => {
+test("the thermostat's 0x33 echo arrives raw on the Salus cluster, or as commandEcho once the cluster declares it", async () => {
     await rfnh.definition.onEvent({ type: "start", data: { device: rfnh, deviceExposesChanged() {}, state: {}, options: {} } });
     assert.ok(rfnh.customClusters[CLUSTER], "built-in extend added the cluster");
     const frame = Buffer.from([0x1d, 0x78, 0x10, 0x01, 0x33, 0x05, ...Buffer.from("B20"), 0x02]);
-    assert.throws(() => Zcl.Frame.fromBuffer(0xfc00, Zcl.Header.fromBuffer(frame), frame, rfnh.customClusters));
+    const parse = () => Zcl.Frame.fromBuffer(0xfc00, Zcl.Header.fromBuffer(frame), frame, rfnh.customClusters);
+    if (rfnh.customClusters[CLUSTER].commandsResponse.echo) {
+        assert.equal(parse().command.name, "echo");
+        assert.deepEqual(parse().payload.payload, frame.subarray(5));
+    } else {
+        assert.throws(parse);
+    }
     assert.equal(Zcl.Utils.getCluster(0xfc00, 0x1078, rfnh.customClusters).name, CLUSTER);
     // The write command the converter sends exists in the built-in cluster and serialises as expected.
     const w = Zcl.Frame.create(Zcl.FrameType.SPECIFIC, Zcl.Direction.SERVER_TO_CLIENT, true, 0x1078, 7, "write", CLUSTER,
@@ -324,11 +330,13 @@ test("an echo that herdsman parses as a command completes the write too", async 
     rfnh.sent.length = 0;
     rfnh.echo = false;
     const parsed = rfnh.definition.fromZigbee.filter((c) => c.cluster === CLUSTER && c.type === "commandEcho");
-    assert.equal(parsed.length, 1);
+    assert.ok(parsed.length >= 1); // the overlay's, and the built-in one where there is one
     const p = call(rfnh, "system_mode", "off", { system_mode: "heat" });
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(rfnh.sent, ["B20 07"]);
-    parsed[0].convert(rfnh.definition, { data: { payload: Buffer.from([rfnh.lastHandle, ...Buffer.from("B20"), 0x07]) }, device: rfnh, endpoint: rfnh.endpoint, type: "commandEcho", cluster: CLUSTER }, () => {}, {}, {});
+    for (const c of parsed) {
+        c.convert(rfnh.definition, { data: { payload: Buffer.from([rfnh.lastHandle, ...Buffer.from("B20"), 0x07]) }, device: rfnh, endpoint: rfnh.endpoint, type: "commandEcho", cluster: CLUSTER }, () => {}, {}, {});
+    }
     assert.deepEqual(await p, { state: { system_mode: "off", hold_type: "standby" } });
     rfnh.echo = true;
 });
